@@ -115,16 +115,37 @@ Three SQLite tables:
 | `GET` | `/api/v1/metrics/summary` | Aggregate stats (runs, tokens, cost) |
 | `GET` | `/api/v1/health` | Health check |
 
-## Dashboard Pages
+## Screenshots
 
-1. **Dashboard** — Summary stats cards (total runs, avg duration, total tokens, estimated cost) + recent runs table with status badges
-2. **New Research** — Query input with example prompts, max iterations slider (1-5), launches research and redirects to live view
-3. **Run Detail** — Three-panel live monitoring:
-   - Left: Agent flow graph (custom SVG with 5 nodes, pulsing active node, green checkmarks on completion, feedback loop arrows)
-   - Center: Execution log (streaming color-coded entries per agent)
-   - Right: Metrics panel (per-agent token counts, latency, cost breakdown)
-   - Below: Report viewer (rendered markdown with copy-to-clipboard)
-4. **Run History** — Sortable table of all past runs with delete support
+### Dashboard
+Stats cards showing total runs, avg duration, token usage, and cost. Recent runs with status badges and duration.
+
+![Dashboard](screenshots/01_dashboard.png)
+
+### New Research
+Query input with example prompts and max iterations slider (Quick 1 to Thorough 5).
+
+![New Research](screenshots/02_new_research.png)
+
+### Run Detail
+Three-panel live monitoring: Agent flow graph (left), execution log (center), metrics panel (right). Report viewer below with rendered markdown.
+
+![Run Detail](screenshots/03_run_detail.png)
+
+### Run History
+Sortable table of all runs with status, iterations, duration, cost, and delete support.
+
+![Run History](screenshots/04_run_history.png)
+
+### API Endpoints
+
+Health check, metrics summary, agent configs, and research runs — all returning live JSON.
+
+![API Health](screenshots/05_api_health.png)
+
+![API Metrics](screenshots/06_api_metrics.png)
+
+![Agent Configs](screenshots/07_agent_configs.png)
 
 ## Getting Started
 
