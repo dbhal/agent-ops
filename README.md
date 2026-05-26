@@ -147,6 +147,8 @@ Health check, metrics summary, agent configs, and research runs — all returnin
 
 ![Agent Configs](screenshots/07_agent_configs.png)
 
+![Research Runs API](screenshots/08_api_research_runs.png)
+
 ## Getting Started
 
 ### Prerequisites
@@ -199,20 +201,99 @@ LOG_LEVEL=INFO
 CORS_ORIGINS=http://localhost:5173
 ```
 
-## How It Works
+## Infrastructure & Data Flow
 
-1. User submits a research query via the dashboard
-2. Backend creates a research run record and starts graph execution as a background task
-3. **Planner** decomposes the query into 3-5 searchable sub-tasks
-4. **Researcher** searches the web (Tavily) for each sub-task and summarizes findings
-5. **Analyst** synthesizes all findings into a coherent analysis
-6. **Writer** produces a structured markdown report
-7. **Critic** evaluates the report and decides:
-   - **approve** — report is complete, execution ends
-   - **revise_report** — routes back to Writer with feedback
-   - **more_research** — routes back to Researcher for additional search
-8. Each agent step emits SSE events that the dashboard consumes in real-time
-9. Final state (report, traces, costs) is persisted to SQLite
+### End-to-End Request Lifecycle
+
+```
+User (Browser)                    FastAPI Backend                     External Services
+─────────────────────────────────────────────────────────────────────────────────────────
+
+1. Submit Query ──── POST /api/v1/research ──────┐
+                                                  │
+2. ◄─── { run_id, status: "planning" } ──────────┘  (immediate 201 response)
+                                                  │
+3. Connect SSE ──── GET /research/{id}/stream ────┤  (long-lived connection)
+                                                  │
+              ┌───────── asyncio background task ──┘
+              │
+              ▼
+   ┌──── LangGraph Engine ────────────────────────────────────────────┐
+   │                                                                   │
+   │  [Planner]  ─── LLM call ──────────────────────► OpenAI API      │
+   │      │          (GPT-4o-mini)                        │            │
+   │      │     ◄─── sub_tasks JSON ─────────────────────┘            │
+   │      │                                                            │
+   │      ▼                                                            │
+   │  [Researcher] ─── web search ──────────────────► Tavily API      │
+   │      │            (per sub-task)                     │            │
+   │      │        ◄─── search results ──────────────────┘            │
+   │      │        ─── LLM summarize ───────────────► OpenAI API      │
+   │      │        ◄─── findings ────────────────────┘                │
+   │      │                                                            │
+   │      ▼                                                            │
+   │  [Analyst]  ─── LLM synthesize ────────────────► Anthropic API   │
+   │      │          (Claude Sonnet)                      │            │
+   │      │     ◄─── analysis markdown ──────────────────┘            │
+   │      │                                                            │
+   │      ▼                                                            │
+   │  [Writer]   ─── LLM generate report ──────────► Anthropic API   │
+   │      │          (Claude Sonnet)                      │            │
+   │      │     ◄─── structured report ──────────────────┘            │
+   │      │                                                            │
+   │      ▼                                                            │
+   │  [Critic]   ─── LLM evaluate ─────────────────► Anthropic API   │
+   │      │          (Claude Sonnet)                      │            │
+   │      │     ◄─── { decision, feedback } ─────────────┘            │
+   │      │                                                            │
+   │      ├── approve ──────► END                                      │
+   │      ├── revise_report ► [Writer] (with feedback)                │
+   │      └── more_research ► [Researcher] (re-search)               │
+   │                                                                   │
+   └───────────────────────────────────────────────────────────────────┘
+              │
+              │  (each agent step emits via EventBus)
+              ▼
+   ┌──── SSE Event Stream ────────────────────────────────────────────┐
+   │  event: status_update    { status: "researching" }               │
+   │  event: agent_complete   { agent: "planner", latency: 1200ms }  │
+   │  event: agent_complete   { agent: "researcher", tokens: 4200 }  │
+   │  event: critic_decision  { decision: "revise_report" }          │
+   │  event: agent_complete   { agent: "writer", latency: 6800ms }   │
+   │  event: run_complete     { cost: $0.124, duration: 45.3s }      │
+   └──────────────────────────────────────────────────────────────────┘
+              │
+              ▼
+   ┌──── SQLite Persistence ──────────────────────────────────────────┐
+   │  research_runs  │ final report, sub_tasks, analysis, cost, time  │
+   │  agent_traces   │ per-agent: tokens, latency, provider, model    │
+   │  agent_config   │ runtime LLM settings (editable via dashboard)  │
+   └──────────────────────────────────────────────────────────────────┘
+```
+
+### Infrastructure Components
+
+| Component | Technology | Role | Port |
+|-----------|-----------|------|------|
+| **API Server** | FastAPI + Uvicorn | REST endpoints + SSE streaming | 8000 |
+| **Frontend** | React 19 + Vite | Dashboard SPA with live monitoring | 5173 |
+| **Database** | SQLite + aiosqlite | Async persistence for runs, traces, configs | file |
+| **Orchestrator** | LangGraph StateGraph | Agent execution graph with conditional routing | in-process |
+| **Event Bus** | asyncio.Queue | Pub/sub bridge between graph execution and SSE | in-process |
+| **LLM Gateway** | LangChain abstractions | Multi-provider (OpenAI + Anthropic) with hot-swap | external |
+| **Web Search** | Tavily API | AI-optimized search with mock fallback | external |
+
+### Key Design Decisions
+
+**SSE over WebSocket** — The data flow is strictly server-to-client (agent events streaming to the dashboard). SSE provides auto-reconnect, simpler error handling, and works through HTTP proxies without upgrade negotiation.
+
+**EventBus pattern** — The graph executor and SSE endpoint are decoupled via an async pub/sub queue. The executor emits events as each agent completes; the SSE handler subscribes per-run and streams to the connected client. This allows multiple clients to watch the same run.
+
+**Configurable LLM per-agent** — Each agent's provider, model, temperature, and max_tokens are stored in the database and can be changed at runtime via `PUT /config/agents/{name}`. The in-memory config cache is refreshed on update, so the next run picks up changes without restart.
+
+**Conditional graph routing** — The critic's decision drives a conditional edge in the LangGraph state machine. `approve` terminates, `revise_report` loops to the writer with feedback, `more_research` loops back to the researcher. A max iteration guard (default 3) prevents infinite loops.
+
+**Cost estimation** — Token counts from LLM response metadata are captured per-agent. Cost is calculated server-side using model-specific pricing (GPT-4o-mini: $0.15/$0.60 per 1M input/output, Claude Sonnet: $3.00/$15.00 per 1M). Both per-agent and per-run totals are persisted and displayed.
 
 ## Testing
 
